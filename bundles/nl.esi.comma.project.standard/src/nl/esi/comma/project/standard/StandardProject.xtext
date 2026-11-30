@@ -19,6 +19,7 @@ import "http://www.esi.nl/xtext/common/lang/Base" as base
 Project returns base::ModelContainer: {Project}
 	'Project' name = ID '{'
 		(offlineBlocks += OfflineGenerationBlock)*
+        (prepareConstraintsBlocks += PrepareConstraintsBlock)*
 		(statemachineBlocks += StateMachineGenerationBlock)*
 		(testConformanceBlocks += TestConformanceBlock)*
 		(reachabilityAnalysisBlocks += ReachabilityAnalysisBlock)*
@@ -61,6 +62,7 @@ OfflineGenerationBlock:
     'Generate' target=OfflineGenerationTarget '{'
         name = ID '{'
             (('bpmn-file' bpmn = STRING) | ('product-file' product = STRING))
+            ('constraints-file' constraintsFile = STRING)?
             ('num-tests' numTests = INT)?
             ('prefix-tests' prefixTests = STRING)?
             ('depth-limit' depthLimit = INT)?
@@ -70,6 +72,14 @@ OfflineGenerationBlock:
                 ('generator-params' generatorParams = TargetConfig) ?
                 ('field-renaming-rules' renamingRules = TargetConfig) ?
             '}')?
+        '}'
+    '}'
+;
+
+PrepareConstraintsBlock:
+    'Generate-Constraints' '{'
+        name = ID '{'
+            'bpmn-file' bpmn = STRING
         '}'
     '}'
 ;
