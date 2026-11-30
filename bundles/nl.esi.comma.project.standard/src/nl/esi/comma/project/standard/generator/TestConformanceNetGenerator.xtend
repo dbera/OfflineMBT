@@ -82,9 +82,13 @@ class TestConformanceNetGenerator  extends AbstractGenerator {
         res.contents.filter(Project).flatMap[testConformanceBlocks].forEach[doGenerate(fsa.createFolderAccess(name), ctx)]
     }
 
-    def void doGenerate(TestConformanceBlock task, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
+   def void doGenerate(TestConformanceBlock task, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
+        doGenerate(task, task.eResource, fsa, ctx)
+    }
+
+    def void doGenerate(TestConformanceBlock task, Resource contextResource, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
         this.task = task
-        this.resource = task.eResource
+        this.resource = contextResource
         this.constraintsFsa = fsa.createFolderAccess("constraints")
         setConstraints
 

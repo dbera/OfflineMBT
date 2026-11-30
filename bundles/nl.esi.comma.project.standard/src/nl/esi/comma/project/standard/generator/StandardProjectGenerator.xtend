@@ -58,6 +58,7 @@ import nl.esi.xtext.types.types.TypeReference
 import static extension nl.esi.comma.abstracttestspecification.generator.utils.Utils.*
 import static extension nl.esi.xplus.extensions.types.TypesExtensionUtil.*
 import nl.esi.comma.project.standard.standardProject.PrepareConstraintsBlock
+import nl.esi.comma.project.standard.standardProject.StandardProjectFactory
 /**
  * Generates code from your model files on save.
  * 
@@ -159,9 +160,7 @@ class StandardProjectGenerator extends AbstractGenerator {
                 if (conTspecRes.validate) {
                     // Generate the action.constraints file to be used to write properties
                     generateActionConstraints(conTspecRes, conTspecFsa, tspecName + '.constraints')
-                    if (!task.constraintsFile.nullOrEmpty) {
-                        generateConvertedUserConstraints(task, rst, conTspecFsa, specName, tspecName)
-                    }
+
 
                     // TODO fetch these FAST configuration parameters from somewhere else (e.g., .prj task)
                     val renamingRules = task.renamingRules !== null ? createPropertiesMap(task.renamingRules) : new HashMap
@@ -171,6 +170,15 @@ class StandardProjectGenerator extends AbstractGenerator {
 
                     val extensionContext = new StandardProjectGeneratorContext(ctx?.cancelIndicator, renamingRules, genParams)
                     generatorExtensions.forEach[ doGenerate(conTspecRes, fsa, extensionContext)]
+                    if (!task.constraintsFile.nullOrEmpty && generateConvertedUserConstraints(task, rst, conTspecFsa, specName, tspecName)) {
+                        val conformanceTask = StandardProjectFactory.eINSTANCE.createTestConformanceBlock
+                        conformanceTask.name = tspecName
+                        conformanceTask.constraintsFiles += tspecName + '.constraints'
+                        conformanceTask.tspecFile = conTspecFileName
+                        conformanceTask.pythonExe = task.pythonExe
+                        new TestConformanceNetGenerator(reporting).doGenerate(conformanceTask, conTspecRes,
+                            fsa.createFolderAccess('conformance').createFolderAccess(tspecName), ctx)
+                    }
                 }
             }
         }
@@ -200,7 +208,7 @@ class StandardProjectGenerator extends AbstractGenerator {
         generatePspecConstraintFiles(productRes, product, pspecOutFsa, rst)
     }
     
-    private def void generateConvertedUserConstraints(OfflineGenerationBlock task, ResourceSet rst, IFileSystemAccess2 fsa, String specName, String tspecName){
+    private def boolean generateConvertedUserConstraints(OfflineGenerationBlock task, ResourceSet rst, IFileSystemAccess2 fsa, String specName, String tspecName){
         val sourceUri = task.eResource.resolveUri(task.constraintsFile)
         val sourceResource = rst.getResource(sourceUri, true)
 
@@ -208,7 +216,7 @@ class StandardProjectGenerator extends AbstractGenerator {
             reporting.addReport(new IllegalStateException(
                 'Could not read constraints file: ' + task.constraintsFile
             ))
-            return
+            return false
         }
 
         val sourceText = NodeModelUtils.getNode(sourceResource.contents.head).text
@@ -217,7 +225,7 @@ class StandardProjectGenerator extends AbstractGenerator {
             reporting.addReport(new IllegalStateException(
                 '''Constraints file does not import "«specName».header.constraints"'''
             ))
-            return
+            return false
         }
 
         val concreteFile = tspecName + '.constraints'
@@ -227,7 +235,7 @@ class StandardProjectGenerator extends AbstractGenerator {
             reporting.addReport(new IllegalStateException(
                 'Generated concrete constraints file has no Actions section: ' + concreteFile
             ))
-            return
+            return false
         }
 
         val concreteImports = concreteText.substring(0, actionsIndex).trim
@@ -238,7 +246,7 @@ class StandardProjectGenerator extends AbstractGenerator {
             reporting.addReport(new IllegalStateException(
                 'User constraints file already has an Actions section.'
             ))
-            return
+            return false
         }
 
         val requirementsIndex = mergedText.indexOf('\nRequirements')
@@ -254,12 +262,14 @@ class StandardProjectGenerator extends AbstractGenerator {
             reporting.addReport(new IllegalStateException(
                 'User constraints file has no Constraints section.'
             ))
-            return
+            return false
         }
 
         val combinedText = mergedText.substring(0, insertIndex) +
             '\n\n' + actionsSection + '\n\n' + mergedText.substring(insertIndex)
-        fsa.generateFile(concreteFile, combinedText)    }
+        fsa.generateFile(concreteFile, combinedText)
+        return true
+   }
     
     private def void generateActionConstraints(Resource resource, IFileSystemAccess2 fsa, String fileName) {
         val root = resource.contents.filter(TSMain).head
