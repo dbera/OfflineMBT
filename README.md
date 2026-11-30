@@ -1,7 +1,31 @@
-# OfflineMBT
-Systems Modeling and Test Generation
+# ConsTella
 
-### Development environment setup
+ConsTella is TNO’s model-based testing solution for complex Systems of Systems. 
+Its name is inspired by the word constellation: just as individual stars form meaningful patterns when viewed together, modern systems are composed of many interconnected subsystems whose behavior emerges from their interactions.
+The capital T in ConsTella reflects both Testing and TNO, highlighting the solution’s foundation in advanced testing methodologies and research.
+ConsTella helps organizations gain confidence in increasingly complex ecosystems by systematically modeling, exploring, and validating interactions across system boundaries.
+
+Whether you are developing autonomous systems, interconnected infrastructures, or large-scale cyber-physical environments, ConsTella enables a smarter approach to testing, uncovering scenarios, behaviors, and risks that are difficult to identify with traditional test methods alone.
+
+See the bigger picture. Test the constellation. Discover ConsTella.
+
+![ConsTella](.constella.png)
+
+## Building with Maven
+
+> [!CAUTION]
+> ConsTella should be built using [Maven 3.9](https://maven.apache.org/download.cgi) and a _Java 21 VM_.
+> The JDK can be downloaded from e.g. [Adoptium](https://adoptium.net/temurin/archive/?variant=openjdk21&jvmVariant=hotspot&version=21).
+>
+> To test which Java version is used by Maven, type `mvn -version` in a command shell.
+
+To build ConsTella with Maven execute the following command in the root:
+
+`mvn clean package -P site`
+
+On a successful build, the built Eclipse P2 repository can be found in the **target** folder of the [releng/nl.esi.comma.standard.site](releng/nl.esi.comma.standard.site/) project.
+
+## Development environment setup
 
 Follow these instructions to set up a development environment.
 
@@ -92,17 +116,3 @@ In your new development environment, consider changing the following settings:
     - Enable showing resources (files/folders) with names starting with a period.
       Open the **View Menu** (![](https://git.eclipse.org/c/platform/eclipse.platform.ui.git/plain/bundles/org.eclipse.ui/icons/full/elcl16/view_menu.png) > ![](https://git.eclipse.org/c/jdt/eclipse.jdt.ui.git/plain/org.eclipse.jdt.ui/icons/full/elcl16/filter_ps.png) Filters...).
       Uncheck the `.* resources` option and click the **OK** button.
-
-### Building with Maven
-
-> [!CAUTION]
-> OfflineMBT should be built using [Maven 3.9](https://maven.apache.org/download.cgi) and a _Java 21 VM_.
-> The JDK can be downloaded from e.g. [Adoptium](https://adoptium.net/temurin/archive/?variant=openjdk21&jvmVariant=hotspot&version=21).
->
-> To test which Java version is used by Maven, type `mvn -version` in a command shell.
-
-To build OfflineMBT with Maven execute the following command in the root:
-
-`mvn clean package -P site`
-
-On a successful build, the built Eclipse P2 repository can be found in the **target** folder of the [releng/nl.esi.comma.standard.site](releng/nl.esi.comma.standard.site/) project.
