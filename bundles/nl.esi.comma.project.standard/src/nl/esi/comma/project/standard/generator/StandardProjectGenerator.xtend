@@ -59,6 +59,8 @@ import static extension nl.esi.comma.abstracttestspecification.generator.utils.U
 import static extension nl.esi.xplus.extensions.types.TypesExtensionUtil.*
 import nl.esi.comma.project.standard.standardProject.PrepareConstraintsBlock
 import nl.esi.comma.project.standard.standardProject.StandardProjectFactory
+import nl.esi.comma.constraints.constraints.Constraints
+import org.eclipse.emf.common.util.URI
 /**
  * Generates code from your model files on save.
  * 
@@ -123,6 +125,19 @@ class StandardProjectGenerator extends AbstractGenerator {
         val specName = product.specification.name
         val pspecOutFsa = fsa.createFolderAccess(FOLDER_PSPEC)
         generatePspecConstraintFiles(productRes, product, pspecOutFsa, rst)
+        val hasExplicitConstraintsFile = !task.constraintsFile.nullOrEmpty
+        val constraintsSourceUri = if (hasExplicitConstraintsFile) {
+            task.eResource.resolveUri(task.constraintsFile)
+        } else {
+            pspecOutFsa.getURI(specName + '.constraints')
+        }
+        
+        val shouldRunConformance = if (hasExplicitConstraintsFile) {
+            true
+        } else {
+            rst.getResource(constraintsSourceUri, true)
+                .contents.filter(Constraints).exists[!templates.empty]
+        }
 
         // PspecToPetriNetGenerator
         // Generate CPNServer (a.k.a. abstract Tspec generator) and Petri-nets
@@ -170,14 +185,21 @@ class StandardProjectGenerator extends AbstractGenerator {
 
                     val extensionContext = new StandardProjectGeneratorContext(ctx?.cancelIndicator, renamingRules, genParams)
                     generatorExtensions.forEach[ doGenerate(conTspecRes, fsa, extensionContext)]
-                    if (!task.constraintsFile.nullOrEmpty && generateConvertedUserConstraints(task, rst, conTspecFsa, specName, tspecName)) {
+                    if (shouldRunConformance &&
+                            generateConvertedUserConstraints(constraintsSourceUri, rst, conTspecFsa, specName, tspecName)) {
                         val conformanceTask = StandardProjectFactory.eINSTANCE.createTestConformanceBlock
                         conformanceTask.name = tspecName
                         conformanceTask.constraintsFiles += tspecName + '.constraints'
                         conformanceTask.tspecFile = conTspecFileName
                         conformanceTask.pythonExe = task.pythonExe
-                        new TestConformanceNetGenerator(reporting).doGenerate(conformanceTask, conTspecRes,
-                            fsa.createFolderAccess('conformance').createFolderAccess(tspecName), ctx)
+                    
+                        new TestConformanceNetGenerator(reporting).doGenerate(
+                            conformanceTask,
+                            conTspecRes,
+                            fsa.createFolderAccess('conformance').createFolderAccess(tspecName),
+                            ctx,
+                            constraintsSourceUri.toString
+                        )
                     }
                 }
             }
@@ -208,26 +230,43 @@ class StandardProjectGenerator extends AbstractGenerator {
         generatePspecConstraintFiles(productRes, product, pspecOutFsa, rst)
     }
     
-    private def boolean generateConvertedUserConstraints(OfflineGenerationBlock task, ResourceSet rst, IFileSystemAccess2 fsa, String specName, String tspecName){
-        val sourceUri = task.eResource.resolveUri(task.constraintsFile)
+    private def boolean generateConvertedUserConstraints(URI sourceUri, ResourceSet rst, IFileSystemAccess2 fsa, String specName, String tspecName){
         val sourceResource = rst.getResource(sourceUri, true)
 
         if (!sourceResource.errors.empty || sourceResource.contents.empty) {
             reporting.addReport(new IllegalStateException(
-                'Could not read constraints file: ' + task.constraintsFile
+                'Could not read constraints file: ' + sourceUri
             ))
             return false
         }
 
-        val sourceText = NodeModelUtils.getNode(sourceResource.contents.head).text
-        val sourceImport = '''import "«specName».header.constraints"'''
-        if (!sourceText.contains(sourceImport)) {
+        val sourceConstraints = sourceResource.contents.filter(Constraints).head
+        if (sourceConstraints === null) {
             reporting.addReport(new IllegalStateException(
-                '''Constraints file does not import "«specName».header.constraints"'''
+                'Constraints file does not contain a Constraints model: ' + sourceUri
             ))
             return false
         }
-
+        
+        val sourceText = NodeModelUtils.getNode(sourceConstraints).rootNode.text
+        val headerFile = specName + '.header.constraints'
+        val headerImport = sourceConstraints.imports.findFirst[ imp |
+            imp.importURI !== null && URI::createURI(imp.importURI).lastSegment == headerFile
+        ]
+        if (headerImport === null) {
+            reporting.addReport(new IllegalStateException(
+                'Constraints file does not import ' + headerFile + ': ' + sourceUri
+            ))
+            return false
+        }
+        
+        val importNode = NodeModelUtils.getNode(headerImport)
+        if (importNode === null) {
+            reporting.addReport(new IllegalStateException(
+                'Could not locate header import in constraints file: ' + sourceUri
+            ))
+            return false
+        }
         val concreteFile = tspecName + '.constraints'
         val concreteText = fsa.readTextFile(concreteFile).toString
         val actionsIndex = concreteText.indexOf('Actions')
@@ -240,8 +279,12 @@ class StandardProjectGenerator extends AbstractGenerator {
 
         val concreteImports = concreteText.substring(0, actionsIndex).trim
         val actionsSection = concreteText.substring(actionsIndex).trim
-        val mergedText = sourceText.replace(sourceImport, concreteImports)
-
+        val importStart = importNode.offset
+        val importEnd = importStart + importNode.length
+        val mergedText =
+            sourceText.substring(0, importStart) +
+            concreteImports +
+            sourceText.substring(importEnd)
         if (mergedText.contains('\nActions')) {
             reporting.addReport(new IllegalStateException(
                 'User constraints file already has an Actions section.'
@@ -315,9 +358,7 @@ class StandardProjectGenerator extends AbstractGenerator {
         val specName = product.specification.name
         val headerFile = specName + '.header.constraints'
     
-        generatePspecHeaderTypes(
-            productRes, product, pspecOutFsa, specName + '.header.types', headerFile
-        )
+        generatePspecHeader(productRes, product, pspecOutFsa, headerFile)
     
         val userConstraintsFile = specName + '.constraints'
         val userConstraints = if (pspecOutFsa.isFile(userConstraintsFile)) {
@@ -340,8 +381,8 @@ class StandardProjectGenerator extends AbstractGenerator {
         pspecOutFsa.loadResource(userConstraintsFile, rst).validate
     }
     
-    private def void generatePspecHeaderTypes(Resource productRes, Product product, IFileSystemAccess2 fsa, String fileName, String headerFileName) {
-        // All RUN/ASSERT cases of the whole PSPEC, grouped by step-type (compose/internal cases are ignored)
+    private def void generatePspecHeader(Resource productRes, Product product, IFileSystemAccess2 fsa, String headerFileName) {
+        // All RUN/ASSERT cases of the whole PSPEC
         val stepTypes = product.specification.blocks.map[block ?: refBlock?.system].filterNull
             .flatMap[functions].flatMap[updates]
             .filter[actionType == ActionType.RUN || actionType == ActionType.ASSERT]
@@ -360,35 +401,29 @@ class StandardProjectGenerator extends AbstractGenerator {
                     .reject[isContext || sutNames.contains(name) || suppressedType]
             ].map['''«type.typeName» «varField»'''.toString].toSet
         ]
-        val imports = productRes.getImports('types').map[resolveUri.deresolve(fsa.getURI(fileName)).toString].toSet
+                val imports = productRes.getImports('types').map[resolveUri.deresolve(fsa.getURI(headerFileName)).toString].toSet
 
-        fsa.generateFile(fileName, '''
+        fsa.generateFile(headerFileName, '''
             «FOR path : imports»
                 import "«path»"
             «ENDFOR»
 
-            «FOR stepType : stepTypes.keySet SEPARATOR '\n'»
-                record «stepType» {
-                    «IF !inputs.get(stepType).empty»«stepType»Input input«ENDIF»
-                    «IF !outputs.get(stepType).empty»«stepType»Output output«ENDIF»
-                }
+            Types
 
+            «FOR stepType : stepTypes.keySet»
                 «IF !inputs.get(stepType).empty»
                     record «stepType»Input {
                         «inputs.get(stepType).join('\n')»
                     }
-                «ENDIF»
 
+                «ENDIF»
                 «IF !outputs.get(stepType).empty»
                     record «stepType»Output {
                         «outputs.get(stepType).join('\n')»
                     }
+
                 «ENDIF»
             «ENDFOR»
-        ''')
-        fsa.generateFile(headerFileName, '''
-            import "«fileName»"
-
             Actions
 
             «FOR stepType : stepTypes.keySet SEPARATOR '\n'»
@@ -401,7 +436,7 @@ class StandardProjectGenerator extends AbstractGenerator {
                     «ENDIF»
             «ENDFOR»
         ''')
-    }
+    }    
 
     // Same rule as Utils.isSuppressed: a record whose fields are all @suppress (e.g. UNIT) is not test data
     private def boolean isSuppressedType(Variable variable) {
