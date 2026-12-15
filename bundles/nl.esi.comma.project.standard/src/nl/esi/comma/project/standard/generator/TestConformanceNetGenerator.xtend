@@ -77,14 +77,26 @@ class TestConformanceNetGenerator  extends AbstractGenerator {
     var TestConformanceBlock task
     var List<Constraints> constraints
     var IFileSystemAccess2 constraintsFsa
+    var String constraintsSourcePath
 
     override doGenerate(Resource res, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
         res.contents.filter(Project).flatMap[testConformanceBlocks].forEach[doGenerate(fsa.createFolderAccess(name), ctx)]
     }
 
-    def void doGenerate(TestConformanceBlock task, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
+   def void doGenerate(TestConformanceBlock task, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
+        doGenerate(task, task.eResource, fsa, ctx)
+    }
+
+    def void doGenerate(TestConformanceBlock task, Resource contextResource,
+            IFileSystemAccess2 fsa, IGeneratorContext ctx) {
+        doGenerate(task, contextResource, fsa, ctx, null)
+    }
+
+    def void doGenerate(TestConformanceBlock task, Resource contextResource,
+            IFileSystemAccess2 fsa, IGeneratorContext ctx, String sourcePath) {
+        this.constraintsSourcePath = sourcePath
         this.task = task
-        this.resource = task.eResource
+        this.resource = contextResource
         this.constraintsFsa = fsa.createFolderAccess("constraints")
         setConstraints
 
@@ -162,7 +174,7 @@ class TestConformanceNetGenerator  extends AbstractGenerator {
         args.add(scriptUri.toPath)
         args.add(summaryUri.toPath)
         args.add(task.tspecFile)
-        args.add(task.constraintsFiles.head)
+        args.add(constraintsSourcePath ?: task.constraintsFiles.head)
         for (verdict : verdicts) {
             args.add(verdict.key)
             args.add(verdict.value.toPath)

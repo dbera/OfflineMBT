@@ -39,6 +39,7 @@ import org.eclipse.emf.ecore.resource.ResourceSet
 import org.eclipse.xtext.generator.AbstractGenerator
 import org.eclipse.xtext.generator.IFileSystemAccess2
 import org.eclipse.xtext.generator.IGeneratorContext
+import org.eclipse.xtext.nodemodel.util.NodeModelUtils
 
 import static nl.esi.comma.project.standard.generator.^extension.IStandardProjectGeneratorExtension.*
 
@@ -48,7 +49,16 @@ import static extension nl.esi.xtext.types.utilities.TypeUtilities.*
 import static extension org.eclipse.emf.ecore.util.EcoreUtil.*
 import static extension org.eclipse.lsat.common.xtend.Queries.*
 import static extension org.eclipse.xtext.EcoreUtil2.*
-
+import nl.asml.matala.product.product.ActionType
+import nl.asml.matala.product.product.Block
+import nl.esi.xtext.expressions.expression.Variable
+import nl.esi.xtext.types.types.TypeReference
+import static extension nl.esi.comma.abstracttestspecification.generator.utils.Utils.*
+import static extension nl.esi.xplus.extensions.types.TypesExtensionUtil.*
+import nl.esi.comma.project.standard.standardProject.PrepareConstraintsBlock
+import nl.esi.comma.project.standard.standardProject.StandardProjectFactory
+import nl.esi.comma.constraints.constraints.Constraints
+import org.eclipse.emf.common.util.URI
 /**
  * Generates code from your model files on save.
  * 
@@ -66,7 +76,9 @@ class StandardProjectGenerator extends AbstractGenerator {
             for (task : project.offlineBlocks) {
                 doGenerate(task, res.resourceSet, fsa.createFolderAccess(task.name), ctx)
             }
-
+            for (task : project.prepareConstraintsBlocks) {
+                doGenerate(task, res.resourceSet, fsa.createFolderAccess(task.name), ctx)
+            }
             for (task : project.testConformanceBlocks) {
                 (new TestConformanceNetGenerator(reporting)).doGenerate(task, fsa.createFolderAccess(task.name), ctx)
             }
@@ -109,6 +121,23 @@ class StandardProjectGenerator extends AbstractGenerator {
         if (!productResources.forall[validate]) {
             return
         }
+        val specName = product.specification.name
+        val pspecOutFsa = fsa.createFolderAccess(FOLDER_PSPEC)
+        generatePspecConstraintFiles(productRes, product, pspecOutFsa, rst)
+        val hasExplicitConstraintsFile = !task.constraintsFile.nullOrEmpty
+        val constraintsSourceUri = if (hasExplicitConstraintsFile) {
+            task.eResource.resolveUri(task.constraintsFile)
+        } else {
+            pspecOutFsa.getURI(specName + '.constraints')
+        }
+        
+        val shouldRunConformance = if (hasExplicitConstraintsFile) {
+            true
+        } else {
+            rst.getResource(constraintsSourceUri, true)
+                .contents.filter(Constraints).exists[!templates.empty]
+        }
+
         // PspecToPetriNetGenerator
         // Generate CPNServer (a.k.a. abstract Tspec generator) and Petri-nets
         val productGenerator = new ProductGenerator(task.prefixTests, ProductGenerationMode.TEST_GENERATION)
@@ -119,7 +148,6 @@ class StandardProjectGenerator extends AbstractGenerator {
         }
 
         // Generate abstract tspec from petri-net
-        val specName = product.specification.name
         val petriNetURI = fsa.getURI('''«FOLDER_CPN_SERVER»/«specName»/«specName».py''')
         val absTspecFsa = fsa.createFolderAccess(FOLDER_ABSTRACT_TSPEC)
         (new PetriNetToAbstractTspecGenerator(task.pythonExe, reporting)).doGenerate(rst, petriNetURI, productURI,
@@ -165,10 +193,134 @@ class StandardProjectGenerator extends AbstractGenerator {
 
                     val extensionContext = new StandardProjectGeneratorContext(ctx?.cancelIndicator, extensionParams)
                     generatorExtensions.forEach[doGenerate(conTspecRes, fsa, extensionContext)]
+                    if (shouldRunConformance &&
+                            generateConvertedUserConstraints(constraintsSourceUri, rst, conTspecFsa, specName, tspecName)) {
+                        val conformanceTask = StandardProjectFactory.eINSTANCE.createTestConformanceBlock
+                        conformanceTask.name = tspecName
+                        conformanceTask.constraintsFiles += tspecName + '.constraints'
+                        conformanceTask.tspecFile = conTspecFileName
+                        conformanceTask.pythonExe = task.pythonExe
+                    
+                        new TestConformanceNetGenerator(reporting).doGenerate(
+                            conformanceTask,
+                            conTspecRes,
+                            fsa.createFolderAccess('conformance').createFolderAccess(tspecName),
+                            ctx,
+                            constraintsSourceUri.toString
+                        )
+                    }
                 }
             }
         }
     }
+    
+    def private void doGenerate(PrepareConstraintsBlock task, ResourceSet rst, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
+        val bpmnUri = task.eResource.resolveUri(task.bpmn)
+        val pspecOutFsa = fsa.createFolderAccess(FOLDER_PSPEC)
+
+        (new Bpmn4sToPspecGenerator()).doGenerate(rst, bpmnUri, pspecOutFsa, ctx)
+
+        val productURI = pspecOutFsa.getURI(
+            bpmnUri.trimFileExtension.appendFileExtension('ps').lastSegment
+        )
+        val productRes = rst.getResource(productURI, true)
+        val product = productRes.contents.filter(Product).findFirst[specification !== null]
+        if (product === null) {
+            throw new Exception('No product found in resource: ' + productURI)
+        }
+
+        productRes.resolveAll()
+        val productResources = product.imports.map[productRes.getResource(importURI)].union(productRes)
+        if (!productResources.forall[validate]) {
+            return
+        }
+
+        generatePspecConstraintFiles(productRes, product, pspecOutFsa, rst)
+    }
+    
+    private def boolean generateConvertedUserConstraints(URI sourceUri, ResourceSet rst, IFileSystemAccess2 fsa, String specName, String tspecName){
+        val sourceResource = rst.getResource(sourceUri, true)
+
+        if (!sourceResource.errors.empty || sourceResource.contents.empty) {
+            reporting.addReport(new IllegalStateException(
+                'Could not read constraints file: ' + sourceUri
+            ))
+            return false
+        }
+
+        val sourceConstraints = sourceResource.contents.filter(Constraints).head
+        if (sourceConstraints === null) {
+            reporting.addReport(new IllegalStateException(
+                'Constraints file does not contain a Constraints model: ' + sourceUri
+            ))
+            return false
+        }
+        
+        val sourceText = NodeModelUtils.getNode(sourceConstraints).rootNode.text
+        val headerFile = specName + '.header.constraints'
+        val headerImport = sourceConstraints.imports.findFirst[ imp |
+            imp.importURI !== null && URI::createURI(imp.importURI).lastSegment == headerFile
+        ]
+        if (headerImport === null) {
+            reporting.addReport(new IllegalStateException(
+                'Constraints file does not import ' + headerFile + ': ' + sourceUri
+            ))
+            return false
+        }
+        
+        val importNode = NodeModelUtils.getNode(headerImport)
+        if (importNode === null) {
+            reporting.addReport(new IllegalStateException(
+                'Could not locate header import in constraints file: ' + sourceUri
+            ))
+            return false
+        }
+        val concreteFile = tspecName + '.constraints'
+        val concreteText = fsa.readTextFile(concreteFile).toString
+        val actionsIndex = concreteText.indexOf('Actions')
+        if (actionsIndex < 0) {
+            reporting.addReport(new IllegalStateException(
+                'Generated concrete constraints file has no Actions section: ' + concreteFile
+            ))
+            return false
+        }
+
+        val concreteImports = concreteText.substring(0, actionsIndex).trim
+        val actionsSection = concreteText.substring(actionsIndex).trim
+        val importStart = importNode.offset
+        val importEnd = importStart + importNode.length
+        val mergedText =
+            sourceText.substring(0, importStart) +
+            concreteImports +
+            sourceText.substring(importEnd)
+        if (mergedText.contains('\nActions')) {
+            reporting.addReport(new IllegalStateException(
+                'User constraints file already has an Actions section.'
+            ))
+            return false
+        }
+
+        val requirementsIndex = mergedText.indexOf('\nRequirements')
+        val constraintsIndex = mergedText.indexOf('\nConstraints')
+        val insertIndex = if (requirementsIndex >= 0 &&
+            (constraintsIndex < 0 || requirementsIndex < constraintsIndex)) {
+            requirementsIndex
+        } else {
+            constraintsIndex
+        }
+
+        if (insertIndex < 0) {
+            reporting.addReport(new IllegalStateException(
+                'User constraints file has no Constraints section.'
+            ))
+            return false
+        }
+
+        val combinedText = mergedText.substring(0, insertIndex) +
+            '\n\n' + actionsSection + '\n\n' + mergedText.substring(insertIndex)
+        fsa.generateFile(concreteFile, combinedText)
+        return true
+   }
 
     private def void generateActionConstraints(Resource resource, IFileSystemAccess2 fsa, String fileName) {
         val root = resource.contents.filter(TSMain).head
@@ -208,6 +360,97 @@ class StandardProjectGenerator extends AbstractGenerator {
         ''')
     }
 
+    private def void generatePspecConstraintFiles(Resource productRes, Product product, IFileSystemAccess2 pspecOutFsa,
+    ResourceSet rst) {
+        val specName = product.specification.name
+        val headerFile = specName + '.header.constraints'
+    
+        generatePspecHeader(productRes, product, pspecOutFsa, headerFile)
+    
+        val userConstraintsFile = specName + '.constraints'
+        val userConstraints = if (pspecOutFsa.isFile(userConstraintsFile)) {
+            pspecOutFsa.readTextFile(userConstraintsFile).toString
+        } else {
+            '''
+                import "«headerFile»"
+    
+                Constraints
+    
+            '''.toString
+        }
+    
+        if (!userConstraints.contains('''import "«headerFile»"''')) {
+            reporting.addReport(new IllegalStateException(
+                '''«userConstraintsFile» does not import "«headerFile»"; add that import manually.'''))
+        }
+    
+        pspecOutFsa.generateFile(userConstraintsFile, userConstraints)
+        pspecOutFsa.loadResource(userConstraintsFile, rst).validate
+    }
+    
+    private def void generatePspecHeader(Resource productRes, Product product, IFileSystemAccess2 fsa, String headerFileName) {
+        // All RUN/ASSERT cases of the whole PSPEC
+        val stepTypes = product.specification.blocks.map[block ?: refBlock?.system].filterNull
+            .flatMap[functions].flatMap[updates]
+            .filter[actionType == ActionType.RUN || actionType == ActionType.ASSERT]
+            .groupBy[stepType]
+        // Union of with-inputs over all cases of a step-type
+        val inputs = stepTypes.mapValues[
+            flatMap[fnInp.map[ref]]
+                .reject[suppressedType]
+                .map['''«type.typeName» «varField»'''.toString].toSet
+        ]
+        // Union of produces-outputs, without context and SUT variables (same rule as the concrete tspec)
+        val outputs = stepTypes.mapValues[
+            flatMap[u |
+                val sutNames = u.getContainerOfType(Block).sutvars.map[name].toSet
+                u.updateOutputVar.flatMap[fnOut].map[ref]
+                    .reject[isContext || sutNames.contains(name) || suppressedType]
+            ].map['''«type.typeName» «varField»'''.toString].toSet
+        ]
+                val imports = productRes.getImports('types').map[resolveUri.deresolve(fsa.getURI(headerFileName)).toString].toSet
+
+        fsa.generateFile(headerFileName, '''
+            «FOR path : imports»
+                import "«path»"
+            «ENDFOR»
+
+            Types
+
+            «FOR stepType : stepTypes.keySet»
+                «IF !inputs.get(stepType).empty»
+                    record «stepType»Input {
+                        «inputs.get(stepType).join('\n')»
+                    }
+
+                «ENDIF»
+                «IF !outputs.get(stepType).empty»
+                    record «stepType»Output {
+                        «outputs.get(stepType).join('\n')»
+                    }
+
+                «ENDIF»
+            «ENDFOR»
+            Actions
+
+            «FOR stepType : stepTypes.keySet SEPARATOR '\n'»
+                «IF stepTypes.get(stepType).exists[actionType == ActionType.ASSERT]»Observable«ELSE»Trigger«ENDIF» «stepType»
+                    «IF !inputs.get(stepType).empty»
+                        inputs «stepType»Input Input
+                    «ENDIF»
+                    «IF !outputs.get(stepType).empty»
+                        outputs «stepType»Output Output
+                    «ENDIF»
+            «ENDFOR»
+        ''')
+    }    
+
+    // Same rule as Utils.isSuppressed: a record whose fields are all @suppress (e.g. UNIT) is not test data
+    private def boolean isSuppressedType(Variable variable) {
+        val type = variable.type
+        return type instanceof TypeReference && (type as TypeReference).type instanceof RecordTypeDecl
+            && ((type as TypeReference).type as RecordTypeDecl).allFields.forall[suppressed]
+    }
     private def trySave(Resource resource) {
         try {
             // try to test serialize the file first as it sweeps the file on save 
