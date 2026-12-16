@@ -1,4 +1,5 @@
 import copy
+import functools
 import json
 if __package__ is None or __package__ == '':
     from issue426_reporting import get_reporting, Location
@@ -8,13 +9,22 @@ else:
 class Data:
     
     @staticmethod
+    @functools.cache
+    def _is_int_key(key):
+        if not isinstance(key, str):
+            return False
+        if key.isdigit():
+            return True
+        if len(key) < 2 or key[0] != '-':
+            return False
+        return all(c.isdigit() for c in key[1:])
+    
+    @staticmethod
     def int_keys(ordered_pairs):
         result = {}
         for key, value in ordered_pairs:
-            try:
+            if Data._is_int_key(key):
                 key = int(key)
-            except ValueError:
-                pass
             result[key] = value
         return result
     
