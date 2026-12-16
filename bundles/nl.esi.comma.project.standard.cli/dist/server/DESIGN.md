@@ -218,3 +218,6 @@ except ImportError:
 
 Users can specify a custom Python interpreter via the `BPMN4S_PYTHON` environment variable. The startup script will detect if the specified Python path is already a virtual environment and in that case use it directly.
 
+### Increasing the time-out for test-generation
+
+Users can specify a custom timeout via the `BPMN4S_TIMEOUT_MINUTES` environment variable. This time-out value will be used for test-case generation which can take a long time for large models. The default value of this timeout is 10 minutes.

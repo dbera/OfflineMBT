@@ -36,6 +36,16 @@ import static extension nl.esi.xtext.common.lang.utilities.EcoreUtil3.*
 
 class PetriNetToAbstractTspecGenerator extends AbstractGenerator {
 
+    static val TIMEOUT_MINUTES = computeTimeoutMinutes()
+
+    private static def int computeTimeoutMinutes() {
+        try {
+            return Integer.parseInt(System.getenv('BPMN4S_TIMEOUT_MINUTES') ?: '10')
+        } catch (Exception e) {
+            System.err.println('Failed to parse BPMN4S_TIMEOUT_MINUTES environment variable: ' + e.message)
+            return 10
+        }
+    }
     val IStatusReporting reporting;
     val String pythonExe;
 
@@ -60,19 +70,21 @@ class PetriNetToAbstractTspecGenerator extends AbstractGenerator {
     def void doGenerate(ResourceSet rst, URI petriNetURI, URI productURI, IFileSystemAccess2 fsa, IGeneratorContext ctx) {
         val statusReportFile = fsa.getURI("status_report.json").toPath
         val pspath = productURI.trimSegments(1).appendSegment("").deresolve(fsa.getURI("dummy.atspec"), true, true, true)
-        val process = Runtime.getRuntime().exec(#[
+        val commandLine = newArrayList(
             pythonExe,
-            petriNetURI.toPath,
+            '"' + petriNetURI.toPath +'"',
             '-no_sim=TRUE',
-            '-tsdir=' + fsa.rootURI.toPath,
-            '-pudir=' + fsa.getURI('plantuml').toPath,
-            '-srfile=' + statusReportFile,
-            '-pspath=' + pspath
-        ])
+            '-tsdir="' + fsa.rootURI.toPath +'"',
+            '-pudir="' + fsa.getURI('plantuml').toPath +'"',
+            '-srfile="' + statusReportFile+'"',
+            '-pspath="' + pspath +'"'
+        )
+        System.out.println('''Executing (timeout: «TIMEOUT_MINUTES» minutes) : «commandLine.join(' ')»''')
+        val process = Runtime.getRuntime().exec(commandLine.toArray(<String>newArrayOfSize(commandLine.size)))
         val errOut = new ByteArrayOutputStream
         process.inputReader.pipeTo(System.out)
         process.errorReader.pipeTo(System.err, new PrintStream(errOut))
-        val report = if (!process.waitFor(10, TimeUnit::MINUTES)) {
+        val report = if (!process.waitFor(TIMEOUT_MINUTES, TimeUnit::MINUTES)) {
             process.destroyForcibly
             val childReports = newArrayList()
             val statusReport = statusReportFile.readReport
